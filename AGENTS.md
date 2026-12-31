@@ -4,7 +4,7 @@ The following are the rules on how to write this application. They take preceden
 - read "node_modules\@francofantomius\material-components\llms.txt" for the component explanation and how to implement them.
 - always prefer local assets instead of ones you get from cdns.
 - when exploring a project do not run ```npm run build```.
-- do not run ```npm run subset:icons``` it does it automatically when needed.
+- do not run ```npm run icons``` it does it automatically when needed.
 - when implementing changes do not bother to update all the translations and write it only in english.
 - when asked to check if the translations are synced, use the scripts/check-translations.js code. Run it with node and use its result as a guide. Do not write additional code
 - when updating for the version for a release you must do the following: check that the new version number is not already used (otherwise stop everything); update the version in package.json and README.md; verify that the SECURITY.md version is updated; check that the translations are synced (if not update the remaining); update the CHANGELOG.md with the updates since the last push in main.

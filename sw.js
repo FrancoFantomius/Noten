@@ -1,4 +1,4 @@
-const CACHE_NAME = 'noten-v2.3.0';
+const CACHE_NAME = 'noten-v2.4.0';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -57,7 +57,7 @@ self.addEventListener('activate', (event) => {
 
 // Fetch Event (Cache First, Network Fallback)
 self.addEventListener('fetch', (event) => {
-  // Avoid intercepting Vite HMR/dev-server requests, Filen API, or PouchDB local adapter changes
+  // Avoid intercepting Vite HMR/dev-server requests or Filen API calls
   if (event.request.url.includes('/@vite/') ||
     event.request.url.includes('/@id/') ||
     event.request.url.includes('/@fs/') ||

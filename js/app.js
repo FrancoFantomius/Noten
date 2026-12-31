@@ -1,6 +1,6 @@
 import '@francofantomius/material-components';
 import './ui/icons.js';
-import * as db from './db.js';
+import * as db from './db/index.js';
 import * as ui from './ui.js';
 import { t, getLanguage, setLanguage, applyTranslations, initTranslations } from './i18n.js';
 import { isImageOptimized, optimizeImageItem } from './ui/utils.js';
@@ -160,7 +160,11 @@ async function optimizeAllNotesImages(notes) {
 async function initializeWorkspace() {
   try {
     cachedNotes = await db.loadAllNotes();
-    await purgeExpiredTrashedNotes();
+    // Purge trash older than 60 days locally + queue remote deletion.
+    const purgedIds = await db.purgeExpiredTrashedNotes();
+    if (purgedIds.length) {
+      cachedNotes = cachedNotes.filter(n => !purgedIds.includes(n.id));
+    }
     ui.updateNotesData(cachedNotes);
 
     // Retroactively optimize any untagged/unoptimized images in loaded notes
@@ -181,30 +185,21 @@ async function initializeWorkspace() {
 }
 
 /**
- * Permanently delete notes in the trash for longer than 60 days.
+ * Re-check for expired trash while the app stays open (the startup purge
+ * and every sync already cover it; this catches a note crossing 60 days
+ * during a long session).
  */
-async function purgeExpiredTrashedNotes() {
-  const sixtyDaysInMs = 60 * 24 * 60 * 60 * 1000;
-  const now = Date.now();
-  const expiredNotes = cachedNotes.filter(note => {
-    if (!note.isTrashed) return false;
-    const trashedTime = note.trashedAt || note.updatedAt || note.createdAt;
-    return (now - trashedTime) > sixtyDaysInMs;
-  });
-
-  if (expiredNotes.length > 0) {
-    console.log(`[Trash] Purging ${expiredNotes.length} expired trashed notes`);
-    for (const note of expiredNotes) {
-      try {
-        await db.deleteNoteFromDB(note.id);
-      } catch (err) {
-        console.error(`[Trash] Failed to permanently delete expired note ${note.id}:`, err);
-      }
+setInterval(async () => {
+  try {
+    const purgedIds = await db.purgeExpiredTrashedNotes();
+    if (purgedIds.length) {
+      cachedNotes = cachedNotes.filter(n => !purgedIds.includes(n.id));
+      ui.updateNotesData(cachedNotes);
     }
-    const expiredIds = expiredNotes.map(n => n.id);
-    cachedNotes = cachedNotes.filter(n => !expiredIds.includes(n.id));
+  } catch (err) {
+    console.error('[Trash] Periodic purge check failed:', err);
   }
-}
+}, 24 * 60 * 60 * 1000);
 
 // --- Sync & Data callback handlers ---
 
@@ -422,6 +417,7 @@ async function handleDisableSync() {
   delete settings.masterKeys;
   delete settings.publicKey;
   delete settings.privateKey;
+  delete settings.encryptedPrivateKey;
   delete settings.baseFolderUUID;
   delete settings.userId;
   delete settings.authVersion;
