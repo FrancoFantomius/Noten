@@ -57,7 +57,7 @@ self.addEventListener('activate', (event) => {
 
 // Fetch Event (Cache First, Network Fallback)
 self.addEventListener('fetch', (event) => {
-  // Avoid intercepting Vite HMR/dev-server requests, Filen API, or PouchDB local adapter changes
+  // Avoid intercepting Vite HMR/dev-server requests or Filen API calls
   if (event.request.url.includes('/@vite/') ||
     event.request.url.includes('/@id/') ||
     event.request.url.includes('/@fs/') ||

@@ -5,8 +5,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "subset:icons": "node scripts/download-m3-icons.js",
-    "download:icons": "node scripts/download-m3-icons.js",
+    "icons": "node scripts/download-m3-icons.js",
     "dev": "node scripts/download-m3-icons.js && vite",
     "build": "node scripts/download-m3-icons.js && vite build",
     "preview": "vite preview",
@@ -18,8 +17,7 @@
     "@fontsource/roboto": "^6.0.1",
     "@francofantomius/material-components": "^1.4.1",
     "@noble/hashes": "^2.5.1",
-    "lit": "^3.3.3",
-    "pouchdb": "^9.0.0"
+    "lit": "^3.3.3"
   },
   "devDependencies": {
     "vite": "^8.4.6",
