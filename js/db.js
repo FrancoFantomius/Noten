@@ -3,33 +3,7 @@
  */
 
 import PouchDB from "pouchdb";
-import { FilenSDK } from "@filen/sdk";
-import { Buffer } from "buffer";
-import { Readable } from "stream";
-
-// Polyfill Readable.from in the browser stream polyfill (unconditionally overwrite the throwing stub)
-if (Readable) {
-  Readable.from = function (iterable, options) {
-    const opt = Object.assign({ objectMode: true }, options);
-    const readable = new Readable({
-      ...opt,
-      read() { }
-    });
-
-    (async () => {
-      try {
-        for await (const chunk of iterable) {
-          readable.push(chunk);
-        }
-        readable.push(null);
-      } catch (err) {
-        readable.destroy(err);
-      }
-    })();
-
-    return readable;
-  };
-}
+import { FilenClient } from "./filen/index.js";
 
 // Initialize PouchDB local database (renamed to noten_db)
 const db = new PouchDB('noten_db');
@@ -39,7 +13,7 @@ let filenClient = null;
 let onChangeCallback = null;
 let onSyncStatusCallback = null;
 let syncPromise = Promise.resolve();
-let syncInterval = null;
+let remoteEventTimer = null;
 
 /**
  * Register callbacks for external event changes
@@ -277,15 +251,48 @@ export async function deleteNoteFromDB(id) {
     const doc = await db.get(id);
     await db.remove(doc);
 
-    // Add to deleted queue to sync deletion to remote
-    const settings = await getSyncSettings();
-    if (settings && settings.enabled) {
-      await addToDeletedNotesQueue(id);
-      triggerSyncReconciliation();
-    }
+    // Always queue the remote deletion, even when sync is currently disabled
+    // or offline: the queue is local-only and survives until a sync can run.
+    // Gating on `enabled` would let a later sync resurrect the note from
+    // the remote file.
+    await addToDeletedNotesQueue(id);
+    triggerSyncReconciliation();
   } catch (err) {
     console.error("Failed to delete note from DB:", err);
     throw err;
+  }
+}
+
+/**
+ * Permanently delete notes that have been in the trash for longer than
+ * 60 days, both locally and (via the deleted-notes queue) on Filen.
+ * Only `trashedAt` counts: falling back to `updatedAt`/`createdAt` would
+ * purge notes that were only recently trashed but edited long ago.
+ * @param {{ triggerSync?: boolean }} [opts]
+ * @returns {Promise<string[]>} IDs of purged notes.
+ */
+export const TRASH_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
+
+export async function purgeExpiredTrashedNotes({ triggerSync = true } = {}) {
+  try {
+    const result = await db.allDocs({
+      include_docs: true,
+      startkey: 'note_',
+      endkey: 'note_\ufff0'
+    });
+    const expired = result.rows
+      .map(row => row.doc)
+      .filter(doc => doc && doc.isTrashed && doc.trashedAt && (Date.now() - doc.trashedAt) > TRASH_RETENTION_MS);
+    if (!expired.length) return [];
+
+    await db.bulkDocs(expired.map(doc => ({ _id: doc._id, _rev: doc._rev, _deleted: true })));
+    for (const doc of expired) await addToDeletedNotesQueue(doc._id);
+    if (triggerSync && filenClient) queueSync();
+    console.log(`[Trash] Purging ${expired.length} expired trashed note(s)`);
+    return expired.map(doc => doc._id);
+  } catch (err) {
+    console.error('[Trash] Failed to purge expired trashed notes:', err);
+    return [];
   }
 }
 
@@ -326,6 +333,9 @@ export function handleNetworkStateChange(isOnline) {
         if (!filenClient) {
           startSync(settings).catch(() => {});
         } else {
+          // Reconnect the realtime socket (it may have dropped while offline),
+          // then reconcile in case events were missed.
+          filenClient.connectSocket({ onEvent: handleRemoteEvent });
           triggerSyncReconciliation();
         }
       }
@@ -339,12 +349,40 @@ export function handleNetworkStateChange(isOnline) {
  * Stop any active synchronization.
  */
 export function stopSync() {
-  if (syncInterval) {
-    clearInterval(syncInterval);
-    syncInterval = null;
+  if (remoteEventTimer) {
+    clearTimeout(remoteEventTimer);
+    remoteEventTimer = null;
   }
+  if (filenClient) filenClient.disconnectSocket();
   filenClient = null;
   if (onSyncStatusCallback) onSyncStatusCallback('offline');
+}
+
+// File/folder events pushed by the Filen realtime socket. Only these can
+// affect /Apps/Noten/notes; chat/Filen-note events are ignored.
+const REMOTE_SYNC_EVENTS = new Set([
+  'fileNew', 'fileRestore', 'fileArchiveRestored', 'fileMove', 'fileRename',
+  'fileTrash', 'fileArchived', 'fileDeletedPermanent',
+  'folderSubCreated', 'folderRestore', 'folderMove', 'folderRename', 'folderTrash',
+  'trashEmpty',
+]);
+
+function handleRemoteEvent(event) {
+  if (event.type === 'passwordChanged') {
+    // Credentials changed remotely; stored keys may no longer decrypt.
+    filenClient?.disconnectSocket();
+    if (onSyncStatusCallback) onSyncStatusCallback('error');
+    return;
+  }
+  if (!REMOTE_SYNC_EVENTS.has(event.type) || !filenClient) return;
+  // Drop the cached directory listings so reconciliation sees the change,
+  // then reconcile once for a burst of events instead of one sync per event.
+  filenClient._invalidateAllDirs();
+  if (remoteEventTimer) return;
+  remoteEventTimer = setTimeout(() => {
+    remoteEventTimer = null;
+    queueSync();
+  }, 250);
 }
 
 /**
@@ -470,17 +508,18 @@ function queueSync() {
 
 async function initFilenAndSync(settings) {
   try {
-    filenClient = new FilenSDK({
+    filenClient = new FilenClient({
       metadataCache: true
     });
 
     if (settings.apiKey && settings.masterKeys) {
-      // Initialize with existing session keys
-      filenClient.init({
+      // Initialize with existing session keys (v3 private key is decrypted in memory only)
+      await filenClient.init({
         apiKey: settings.apiKey,
         masterKeys: settings.masterKeys,
         publicKey: settings.publicKey,
         privateKey: settings.privateKey,
+        encryptedPrivateKey: settings.encryptedPrivateKey,
         baseFolderUUID: settings.baseFolderUUID,
         userId: settings.userId,
         authVersion: settings.authVersion,
@@ -489,7 +528,7 @@ async function initFilenAndSync(settings) {
 
       // Fetch and update profile info in background if needed
       try {
-        const accountInfo = await filenClient.user().account();
+        const accountInfo = await filenClient.account();
         if (accountInfo) {
           const nickname = accountInfo.nickName || accountInfo.displayName;
           const avatarURL = accountInfo.avatarURL || '';
@@ -533,7 +572,7 @@ async function initFilenAndSync(settings) {
       let storageUsed = 0;
       let storageTotal = 0;
       try {
-        const accountInfo = await filenClient.user().account();
+        const accountInfo = await filenClient.account();
         if (accountInfo) {
           if (accountInfo.nickName) nickname = accountInfo.nickName;
           else if (accountInfo.displayName) nickname = accountInfo.displayName;
@@ -555,7 +594,10 @@ async function initFilenAndSync(settings) {
         apiKey: filenClient.config.apiKey,
         masterKeys: filenClient.config.masterKeys,
         publicKey: filenClient.config.publicKey,
-        privateKey: filenClient.config.privateKey,
+        // Persist only the encrypted private key (v3); the plaintext stays in memory.
+        // For v2, config.privateKey is already the server-encrypted form.
+        privateKey: filenClient.config.encryptedPrivateKey || filenClient.config.privateKey,
+        encryptedPrivateKey: filenClient.config.encryptedPrivateKey || null,
         baseFolderUUID: filenClient.config.baseFolderUUID,
         userId: filenClient.config.userId,
         authVersion: filenClient.config.authVersion
@@ -569,19 +611,20 @@ async function initFilenAndSync(settings) {
 
     // Ensure Directory structure exists
     try {
-      await filenClient.fs().mkdir({ path: '/Apps/Noten' });
+      await filenClient.mkdir('/Apps/Noten');
     } catch (e) { }
     try {
-      await filenClient.fs().mkdir({ path: '/Apps/Noten/notes' });
+      await filenClient.mkdir('/Apps/Noten/notes');
     } catch (e) { }
 
     // Trigger initial sync reconciliation
     queueSync();
 
-    // Set up periodic sync check every 30 seconds
-    syncInterval = setInterval(() => {
-      queueSync();
-    }, 30000);
+    // Push-based sync: the Filen realtime socket notifies us of remote
+    // changes (fileNew/fileTrash/...), and handleRemoteEvent reconciles
+    // immediately instead of polling every 30s. Reconnects with backoff
+    // are handled inside FilenClient.connectSocket.
+    filenClient.connectSocket({ onEvent: handleRemoteEvent });
 
   } catch (err) {
     const isOfflineErr = (typeof navigator !== 'undefined' && !navigator.onLine) ||
@@ -589,6 +632,7 @@ async function initFilenAndSync(settings) {
       err?.message?.includes('fetch') ||
       err?.message?.includes('NetworkError');
 
+    filenClient?.disconnectSocket();
     if (isOfflineErr) {
       console.warn("[Sync] Network offline during Filen SDK initialization.");
       if (onSyncStatusCallback) onSyncStatusCallback('offline');
@@ -603,7 +647,7 @@ async function initFilenAndSync(settings) {
 async function runSync() {
   if (!filenClient) return;
   const settings = await getSyncSettings();
-  if (!settings.enabled || !filenClient.isLoggedIn()) return;
+  if (!settings.enabled || !filenClient.isLoggedIn) return;
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     if (onSyncStatusCallback) onSyncStatusCallback('offline');
@@ -613,16 +657,27 @@ async function runSync() {
   if (onSyncStatusCallback) onSyncStatusCallback('syncing');
 
   try {
+    // 0. Purge locally-expired trash (incl. notes trashed on another
+    // device and just downloaded). Queued deletions are handled below in
+    // the same pass, so no extra sync round is needed.
+    await purgeExpiredTrashedNotes({ triggerSync: false });
+
     // 1. Process deletions
     const deletedQueue = await getDeletedNotesQueue();
     for (const noteId of deletedQueue) {
       try {
         const filePath = `/Apps/Noten/notes/${noteId}.json`;
-        await filenClient.fs().rm({ path: filePath, permanent: true });
+        await filenClient.rm(filePath);
         await removeFromDeletedNotesQueue(noteId);
       } catch (err) {
-        console.error(`[Sync] Failed to remote delete note ${noteId}:`, err);
-        throw err; // Stop sync flow to retry next time
+        if (/not found/i.test(err?.message || '')) {
+          // Already gone remotely (deleted on another device / via Filen).
+          // Treat as success, otherwise this entry blocks every sync forever.
+          await removeFromDeletedNotesQueue(noteId);
+        } else {
+          console.error(`[Sync] Failed to remote delete note ${noteId}:`, err);
+          throw err; // Stop sync flow to retry next time
+        }
       }
     }
 
@@ -637,16 +692,16 @@ async function runSync() {
     // 3. Fetch remote files in '/Apps/Noten/notes'
     let remoteFiles = [];
     try {
-      remoteFiles = await filenClient.fs().readdir({ path: '/Apps/Noten/notes' });
+      remoteFiles = await filenClient.readdir('/Apps/Noten/notes');
     } catch (err) {
       // If the folder doesn't exist, create it and proceed with empty remote list
       if (err.message && err.message.includes('not found')) {
         console.warn("[Sync] Remote notes directory not found, creating it...");
         try {
-          await filenClient.fs().mkdir({ path: '/Apps/Noten' });
+          await filenClient.mkdir('/Apps/Noten');
         } catch (e) { /* may already exist */ }
         try {
-          await filenClient.fs().mkdir({ path: '/Apps/Noten/notes' });
+          await filenClient.mkdir('/Apps/Noten/notes');
         } catch (e) { /* may already exist */ }
         remoteFiles = [];
       } else {
@@ -666,8 +721,8 @@ async function runSync() {
       if (!isValidNoteId(rawId)) {
         try {
           console.log(`[Sync] Remote file "${filename}" has non-conforming ID, migrating on Filen...`);
-          const content = await filenClient.fs().readFile({ path: filePath });
-          const payload = JSON.parse(content.toString('utf-8'));
+          const content = await filenClient.readFile(filePath);
+          const payload = JSON.parse(new TextDecoder().decode(content));
           const normalizedId = normalizeNoteId(payload._id || rawId);
 
           payload._id = normalizedId;
@@ -678,24 +733,18 @@ async function runSync() {
             lastModified: payload.updatedAt || Date.now()
           });
 
-          const parentUUID = await filenClient.fs().pathToItemUUID({
-            path: '/Apps/Noten/notes',
-            type: 'directory'
+          await filenClient.uploadFile({
+            parentPath: '/Apps/Noten/notes',
+            name: `${normalizedId}.json`,
+            data: new TextEncoder().encode(jsonStr),
+            lastModified: payload.updatedAt || Date.now()
           });
 
-          if (parentUUID) {
-            await filenClient.cloud().uploadWebFile({
-              file,
-              parent: parentUUID,
-              name: `${normalizedId}.json`
-            });
-          }
-
           // Delete non-conforming file from Filen
-          await filenClient.fs().rm({ path: filePath, permanent: true });
+          await filenClient.rm(filePath);
           console.log(`[Sync] Successfully migrated remote file "${filename}" to "${normalizedId}.json"`);
 
-          const stats = await filenClient.fs().stat({ path: `/Apps/Noten/notes/${normalizedId}.json` });
+          const stats = await filenClient.stat(`/Apps/Noten/notes/${normalizedId}.json`);
           remoteMap.set(normalizedId, { filename: `${normalizedId}.json`, filePath: `/Apps/Noten/notes/${normalizedId}.json`, stats });
           continue;
         } catch (migErr) {
@@ -704,7 +753,7 @@ async function runSync() {
       }
 
       try {
-        const stats = await filenClient.fs().stat({ path: filePath });
+        const stats = await filenClient.stat(filePath);
         remoteMap.set(rawId, { filename, filePath, stats });
       } catch (err) {
         console.error(`[Sync] Failed to stat remote file ${filePath}:`, err);
@@ -732,7 +781,7 @@ async function runSync() {
       };
 
       // Resolve the parent directory UUID on Filen
-      const parentUUID = await filenClient.fs().pathToItemUUID({
+      const parentUUID = await filenClient.pathToItemUUID({
         path: '/Apps/Noten/notes',
         type: 'directory'
       });
@@ -741,18 +790,12 @@ async function runSync() {
         throw new Error("Could not resolve parent directory UUID on Filen.");
       }
 
-      // Convert payload to File object for browser-compatible upload
       const jsonStr = JSON.stringify(payload);
-      const blob = new Blob([jsonStr], { type: 'application/json' });
-      const file = new File([blob], `${localDoc._id}.json`, {
-        type: 'application/json',
+      const item = await filenClient.uploadFile({
+        parentPath: '/Apps/Noten/notes',
+        name: `${localDoc._id}.json`,
+        data: new TextEncoder().encode(jsonStr),
         lastModified: localDoc.updatedAt
-      });
-
-      const item = await filenClient.cloud().uploadWebFile({
-        file,
-        parent: parentUUID,
-        name: `${localDoc._id}.json`
       });
 
       // Update local PouchDB document with sync metadata
@@ -764,8 +807,8 @@ async function runSync() {
     };
 
     const downloadNoteFromFilen = async (filePath, mtimeMs) => {
-      const content = await filenClient.fs().readFile({ path: filePath });
-      const payload = JSON.parse(content.toString('utf-8'));
+      const content = await filenClient.readFile(filePath);
+      const payload = JSON.parse(new TextDecoder().decode(content));
 
       const rawId = payload._id || filePath.replace(/^.*[\\/]/, '').replace(/\.json$/i, '');
       const noteId = normalizeNoteId(rawId);
@@ -844,7 +887,7 @@ async function runSync() {
           // Yes, we deleted it locally offline, so it's in the deleted queue.
           // Trigger its deletion on remote now.
           try {
-            await filenClient.fs().rm({ path: remoteItem.filePath, permanent: true });
+            await filenClient.rm(remoteItem.filePath);
             await removeFromDeletedNotesQueue(noteId);
           } catch (err) {
             console.error(`[Sync] Failed to remote delete note ${noteId}:`, err);
