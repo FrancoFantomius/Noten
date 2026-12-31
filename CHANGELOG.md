@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+
+## [2.4.0] - 2026-12-31
+
+### Added
+- In-house Filen client (`js/filen/`) implementing the v3 API: authentication with PBKDF2/Argon2id (`auth.js`), metadata encryption and name hashing (`crypto.js`), directory traversal (`directory.js`), HTTP and real-time socket communication (`http.js`, `socket.js`), and file upload/download (`transfer.js`).
+- Direct IndexedDB storage layer (`js/db/`) replacing PouchDB: `store.js` (raw IndexedDB), `notes.js` (note CRUD), `settings.js` (sync settings and deleted-notes queue), `ids.js` (note ID validation/generation), and `sync.js` (timestamp-based Filen reconciliation).
+- One-time legacy migration (`js/db/legacy.js`): on first open, the legacy PouchDB `noten_db` IndexedDB database is read directly and migrated into the new `noten` database; the legacy database is dropped only after a successful migration, or when the new database already has data.
+
+### Changed
+- Bumped package version and Service Worker cache version to `noten-v2.4.0`.
+- Removed the `@filen/sdk` (and PouchDB) dependency in favour of the new Filen v3 client and direct IndexedDB storage.
+- Consolidated icon download scripts into a single `icons` script and removed remaining PouchDB references from `privacy.html`, `templates/head.html`, and the Service Worker comments.
+- Upgraded `@fontsource/roboto` to `^6.0.1` and `vite` to `^8.4.6` (via Dependabot bumps since 2.3.0).
+
 ## [2.3.0] - 2026-11-07
 
 ### Added
@@ -175,7 +189,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - Mobile responsiveness groundwork (WIP).
 
-[Unreleased]: https://github.com/FrancoFantomius/noten/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/FrancoFantomius/noten/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/FrancoFantomius/noten/compare/v2.3.0...v2.4.0
 [2.2.1]: https://github.com/FrancoFantomius/noten/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/FrancoFantomius/noten/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/FrancoFantomius/noten/compare/v2.1.0...v2.1.1

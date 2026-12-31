@@ -9,26 +9,78 @@
  * This replaces PouchDB. Documents are stored verbatim — no `_rev`
  * revision trees, no `_doc_id_rev` indirection. Sync is handled by the
  * timestamp-based Filen reconciliation in sync.js, not by the store.
+ *
+ * On first open, any legacy PouchDB database is migrated in place by
+ * reading its IndexedDB stores directly (see legacy.js) — no PouchDB
+ * install is required. The legacy database is dropped only after a
+ * successful migration, or when the new database already has data.
  */
+
+import { readLegacyDatabase } from './legacy.js';
 
 const DB_NAME = 'noten';
 const DB_VERSION = 1;
 const NOTES_STORE = 'notes';
 const META_STORE = 'meta';
-
-// The legacy PouchDB IndexedDB database. Its data is reconstructable from
-// Filen sync, so we drop it once the new database is open. Best-effort:
-// failures are ignored (e.g. the database is still in use by an old tab).
 const LEGACY_DB_NAME = 'noten_db';
 
 let dbPromise = null;
-let legacyCleanupDone = false;
+let migrationDone = false;
 
 function requestToPromise(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+}
+
+/**
+ * One-time migration from the legacy PouchDB IndexedDB database into the
+ * new `noten` database. Runs only when the new database is empty (no
+ * notes and no sync settings), so a partially-migrated or sync-rebuilt
+ * database is never overwritten. The legacy database is deleted only
+ * after a successful migration.
+ */
+async function migrateLegacy(db) {
+  const notesCount = await requestToPromise(
+    db.transaction(NOTES_STORE, 'readonly').objectStore(NOTES_STORE).count(),
+  );
+  const hasSettings = await requestToPromise(
+    db.transaction(META_STORE, 'readonly').objectStore(META_STORE).get('_local/sync_settings'),
+  );
+  if (notesCount > 0 || hasSettings) {
+    await deleteLegacyDatabase();
+    return;
+  }
+
+  const legacy = await readLegacyDatabase();
+  if (!legacy || (!legacy.notes.length && !legacy.locals.length)) return;
+
+  const tx = db.transaction([NOTES_STORE, META_STORE], 'readwrite');
+  const notesStore = tx.objectStore(NOTES_STORE);
+  const metaStore = tx.objectStore(META_STORE);
+  for (const doc of legacy.notes) notesStore.put(doc);
+  for (const doc of legacy.locals) metaStore.put(doc);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Migration transaction aborted'));
+  });
+  console.log(`[DB] Migrated ${legacy.notes.length} note(s) and ${legacy.locals.length} local doc(s) from PouchDB`);
+  await deleteLegacyDatabase();
+}
+
+async function deleteLegacyDatabase() {
+  try {
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(LEGACY_DB_NAME);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('Legacy database delete blocked by another connection'));
+    });
+  } catch (err) {
+    console.warn('[DB] Failed to delete legacy PouchDB database:', err);
+  }
 }
 
 function openDB() {
@@ -44,11 +96,13 @@ function openDB() {
           db.createObjectStore(META_STORE, { keyPath: '_id' });
         }
       };
-      request.onsuccess = () => {
+      request.onsuccess = async () => {
         const db = request.result;
-        if (!legacyCleanupDone) {
-          legacyCleanupDone = true;
-          indexedDB.deleteDatabase(LEGACY_DB_NAME);
+        if (!migrationDone) {
+          migrationDone = true;
+          await migrateLegacy(db).catch((err) =>
+            console.warn('[DB] Legacy PouchDB migration failed:', err),
+          );
         }
         resolve(db);
       };
@@ -101,44 +155,20 @@ export function createStore() {
     /** All notes, in key (lexicographic) order. */
     async getAllNotes() {
       const db = await openDB();
-      const notes = [];
-      await new Promise((resolve, reject) => {
-        const cursor = db.transaction(NOTES_STORE, 'readonly').objectStore(NOTES_STORE).openCursor();
-        cursor.onsuccess = () => {
-          const entry = cursor.result;
-          if (entry) {
-            notes.push(entry.value);
-            cursor.continue();
-          } else {
-            resolve();
-          }
-        };
-        cursor.onerror = () => reject(cursor.error);
-      });
-      return notes;
+      return requestToPromise(
+        db.transaction(NOTES_STORE, 'readonly').objectStore(NOTES_STORE).getAll(),
+      );
     },
 
     /** Notes whose `_id` falls in [start, end). */
     async getNotesInRange(start, end) {
       const db = await openDB();
-      const notes = [];
-      await new Promise((resolve, reject) => {
-        const cursor = db
+      return requestToPromise(
+        db
           .transaction(NOTES_STORE, 'readonly')
           .objectStore(NOTES_STORE)
-          .openCursor(IDBKeyRange.bound(start, end, false, true));
-        cursor.onsuccess = () => {
-          const entry = cursor.result;
-          if (entry) {
-            notes.push(entry.value);
-            cursor.continue();
-          } else {
-            resolve();
-          }
-        };
-        cursor.onerror = () => reject(cursor.error);
-      });
-      return notes;
+          .getAll(IDBKeyRange.bound(start, end, false, true)),
+      );
     },
 
     async clearNotes() {

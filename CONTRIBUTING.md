@@ -14,10 +14,10 @@ Please help us keep this project open, welcoming, and inclusive. Be respectful a
 
 ## Ways to Contribute
 
-- 🐛 **Report Bugs**: Help us find and fix issues by opening a detailed bug report.
-- 💡 **Suggest Features**: Share ideas for new capabilities, performance improvements, or UI enhancements.
-- 🌍 **Translations (i18n)**: Add support for new languages or refine existing translations.
-- 🛠️ **Submit Code**: Fix open issues or implement approved features via Pull Requests.
+- **Report Bugs**: Help us find and fix issues by opening a detailed bug report.
+- **Suggest Features**: Share ideas for new capabilities, performance improvements, or UI enhancements.
+- **Translations (i18n)**: Add support for new languages or refine existing translations.
+- **Submit Code**: Fix open issues or implement approved features via Pull Requests.
 
 ---
 

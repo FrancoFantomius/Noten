@@ -1,6 +1,6 @@
 # Noten
 
-[![Version 2.3.0](https://img.shields.io/badge/Version-2.3.0-blue.svg)](https://github.com/FrancoFantomius/noten/releases)
+[![Version 2.4.0](https://img.shields.io/badge/Version-2.4.0-blue.svg)](https://github.com/FrancoFantomius/noten/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![PWA Support](https://img.shields.io/badge/PWA-Supported-orange.svg)](#key-features)
 [![Local-First](https://img.shields.io/badge/Architecture-Local--First-green.svg)](#sync-setup-filen)
@@ -13,7 +13,7 @@ Because the encryption is client-side, the sync server only stores ciphertext. *
 
 ## Key Features
 
-- **Local-First & Offline PWA**: Stores notes locally in IndexedDB (via PouchDB) for instantaneous loading. The application is a fully functional Progressive Web App (PWA) with offline support, app launcher shortcuts (New Note, Archive, Trash, Settings), and dynamic manifest localization.
+- **Local-First & Offline PWA**: Stores notes locally in IndexedDB for instantaneous loading. The application is a fully functional Progressive Web App (PWA) with offline support, app launcher shortcuts (New Note, Archive, Trash, Settings), and dynamic manifest localization.
 - **Client-Side E2E Encrypted Sync**: Seamless synchronization with your personal **Filen** account using the official Filen SDK. All encryption and decryption happen in your browser using AES-256-GCM before data is uploaded.
 - **Material Design 3 Components**: Fully native Material Design 3 interface powered by `@francofantomius/material-components` and Lit, offering accessible, high-performance web components.
 - **Account Storage Breakdown**: Interactive account menu with visual indicators for total Filen storage usage (notes vs. other files vs. available space).
@@ -177,8 +177,8 @@ You can synchronize your notes across multiple devices (desktops, phones, tablet
 - **UI Components**: Material Design 3 Web Components (`@francofantomius/material-components`, `lit`)
 - **Markup & Layout**: Semantic HTML5 with Handlebars partial templates (`vite-plugin-handlebars`)
 - **Styling**: Material Design 3 & Vanilla CSS3 (Custom Variables, Column Masonry Layouts, responsive media queries)
-- **Local Storage**: IndexedDB (managed via PouchDB 9)
-- **Replication & E2E Encryption**: Filen SDK Integration (`@filen/sdk`)
+- **Local Storage**: Direct IndexedDB access (`js/db/`, no PouchDB)
+- **Replication & E2E Encryption**: In-house Filen v3 API client (`js/filen/`) with client-side encryption
 - **Bundler**: Vite & Vite Node Polyfills Plugin
 - **Fonts & Icons**: Self-hosted Roboto (`@fontsource/roboto`) & Material Design 3 SVG icons (`@francofantomius/material-components`)
 
